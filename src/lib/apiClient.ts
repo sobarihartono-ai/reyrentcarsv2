@@ -11,6 +11,7 @@ import type {
   UserProfile,
   WorkSchedule,
 } from '../types/app';
+import { handleStaticApiFallback, StaticFallbackError } from './staticBackendFallback';
 
 const TOKEN_KEY = 'rey_rent_car_session_token_v1';
 
@@ -42,23 +43,61 @@ export class ApiError extends Error {
   }
 }
 
+async function runFallback<T>(path: string, options: RequestInit, token: string): Promise<T> {
+  try {
+    return await handleStaticApiFallback<T>(path, options, token);
+  } catch (err) {
+    if (err instanceof StaticFallbackError) {
+      if (err.status === 401) {
+        setStoredSessionToken(null);
+      }
+      throw new ApiError(err.status, err.message);
+    }
+    throw err;
+  }
+}
+
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredSessionToken();
+
+  if (token.startsWith('local.') && path !== '/api/auth/login') {
+    return runFallback<T>(path, options, token);
+  }
+
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
   }
-  if (token) {
+  if (token && !token.startsWith('local.')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(path, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...options,
+      headers,
+      credentials: 'include',
+    });
+  } catch (err) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return runFallback<T>(path, options, token);
+    }
+    throw err;
+  }
 
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const rawText = await res.text().catch(() => '');
+  let data = {} as T & { error?: string };
+  try {
+    data = (rawText ? JSON.parse(rawText) : {}) as T & { error?: string };
+  } catch {
+    data = {} as T & { error?: string };
+  }
+
+  if (res.status === 404 && !data?.error) {
+    return runFallback<T>(path, options, token);
+  }
+
   if (!res.ok) {
     if (res.status === 401) {
       setStoredSessionToken(null);
