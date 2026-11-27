@@ -325,6 +325,10 @@ export async function handleStaticApiFallback<T>(
   const method = (options.method || 'GET').toUpperCase();
   const [pathname, queryStr = ''] = pathWithQuery.split('?');
   const query = new URLSearchParams(queryStr);
+
+  if (pathname === '/api/config/maps' && method === 'GET') {
+    return { apiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '' } as T;
+  }
   const body =
     typeof options.body === 'string' && options.body
       ? (JSON.parse(options.body) as Record<string, unknown>)

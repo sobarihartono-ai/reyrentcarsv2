@@ -304,6 +304,12 @@ async function startServer() {
     res.json({ ok: true, service: 'REY RENT CARS API' });
   });
 
+  app.get('/api/config/maps', (_req, res) => {
+    const apiKey = process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ apiKey });
+  });
+
   // Authoritative server clock in WIB (Asia/Jakarta)
   app.get('/api/server-time', (_req, res) => {
     const now = new Date();
