@@ -1,4 +1,4 @@
-import { getDeviceClockSkewSeconds, haversineDistanceKm } from './timeWib';
+import { haversineDistanceKm } from './timeWib';
 
 export interface GpsPositionResult {
   lat: number;
@@ -33,34 +33,23 @@ export async function reverseGeocodeViaProxy(lat: number, lng: number): Promise<
 export function detectMockLocationHeuristics(
   lat: number,
   lng: number,
-  accuracy: number,
+  _accuracy: number,
   speedMps: number | null
 ): { mockSuspected: boolean; mockReason: string } {
   const reasons: string[] = [];
 
-  if (accuracy === 0) {
-    reasons.push('Akurasi GPS tepat 0 meter (indikasi injeksi lokasi)');
-  } else if (accuracy > 2000) {
-    reasons.push(`Akurasi sangat rendah (${Math.round(accuracy)} m)`);
-  }
-
   const now = Date.now();
-  if (lastGpsFix && now - lastGpsFix.ts > 2000 && now - lastGpsFix.ts < 300000) {
+  if (lastGpsFix && now - lastGpsFix.ts > 3000 && now - lastGpsFix.ts < 300000) {
     const distKm = haversineDistanceKm(lastGpsFix.lat, lastGpsFix.lng, lat, lng);
     const hours = (now - lastGpsFix.ts) / 3600000;
     const calcKmh = hours > 0 ? distKm / hours : 0;
-    if (distKm > 3 && calcKmh > 180) {
+    if (distKm > 10 && calcKmh > 250) {
       reasons.push(`Perpindahan koordinat tidak wajar (${Math.round(calcKmh)} km/jam)`);
     }
   }
 
-  if (speedMps !== null && speedMps * 3.6 > 200) {
+  if (speedMps !== null && Number.isFinite(speedMps) && speedMps * 3.6 > 250) {
     reasons.push(`Kecepatan GPS ekstrem (${Math.round(speedMps * 3.6)} km/jam)`);
-  }
-
-  const clockSkew = getDeviceClockSkewSeconds();
-  if (clockSkew > 180) {
-    reasons.push(`Selisih jam perangkat vs server ${clockSkew} detik`);
   }
 
   lastGpsFix = { lat, lng, ts: now };
@@ -71,48 +60,68 @@ export function detectMockLocationHeuristics(
   };
 }
 
-export function getCurrentGpsPosition(): Promise<GpsPositionResult> {
+function requestBrowserPosition(options: PositionOptions): Promise<GeolocationPosition> {
   return new Promise((resolve, reject) => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      reject(new Error('Perangkat atau browser ini tidak mendukung layanan GPS.'));
-      return;
+    navigator.geolocation.getCurrentPosition(resolve, reject, options);
+  });
+}
+
+async function buildGpsResult(pos: GeolocationPosition): Promise<GpsPositionResult> {
+  const { latitude, longitude, accuracy, speed } = pos.coords;
+  const { mockSuspected, mockReason } = detectMockLocationHeuristics(
+    latitude,
+    longitude,
+    accuracy,
+    speed
+  );
+  const address = await reverseGeocodeViaProxy(latitude, longitude);
+  return {
+    lat: latitude,
+    lng: longitude,
+    accuracy: Number.isFinite(accuracy) ? Math.round(accuracy) : 0,
+    speed: speed && Number.isFinite(speed) ? Math.round(speed * 3.6) : 0,
+    address,
+    mockSuspected,
+    mockReason,
+    timestampMs: pos.timestamp || Date.now(),
+  };
+}
+
+export async function getCurrentGpsPosition(): Promise<GpsPositionResult> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    throw new Error('Perangkat atau browser ini tidak mendukung layanan GPS.');
+  }
+
+  try {
+    const pos = await requestBrowserPosition({
+      enableHighAccuracy: true,
+      timeout: 7000,
+      maximumAge: 15000,
+    });
+    return await buildGpsResult(pos);
+  } catch (err) {
+    const geoErr = err as GeolocationPositionError | undefined;
+    if (geoErr && geoErr.code === 1) {
+      throw new Error('Izin GPS ditolak. Aktifkan izin lokasi pada browser/HP Android Anda.');
     }
 
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const { latitude, longitude, accuracy, speed } = pos.coords;
-        const { mockSuspected, mockReason } = detectMockLocationHeuristics(
-          latitude,
-          longitude,
-          accuracy,
-          speed
-        );
-        const address = await reverseGeocodeViaProxy(latitude, longitude);
-        resolve({
-          lat: latitude,
-          lng: longitude,
-          accuracy: Math.round(accuracy),
-          speed: speed ? Math.round(speed * 3.6) : 0,
-          address,
-          mockSuspected,
-          mockReason,
-          timestampMs: pos.timestamp || Date.now(),
-        });
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          reject(new Error('Izin GPS ditolak. Aktifkan izin lokasi pada browser/HP Android Anda.'));
-        } else if (err.code === err.POSITION_UNAVAILABLE) {
-          reject(new Error('Sinyal GPS tidak tersedia. Pastikan GPS HP Anda aktif.'));
-        } else {
-          reject(new Error('Waktu tunggu GPS habis. Coba lagi di area terbuka.'));
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: 15000,
-        maximumAge: 0,
+    // Fallback ke lokasi jaringan / Wi-Fi saat di dalam ruangan
+    try {
+      const fallbackPos = await requestBrowserPosition({
+        enableHighAccuracy: false,
+        timeout: 8000,
+        maximumAge: 120000,
+      });
+      return await buildGpsResult(fallbackPos);
+    } catch (fallbackErr) {
+      const fbGeoErr = fallbackErr as GeolocationPositionError | undefined;
+      if (fbGeoErr && fbGeoErr.code === 1) {
+        throw new Error('Izin GPS ditolak. Aktifkan izin lokasi pada browser/HP Android Anda.');
       }
-    );
-  });
+      if (fbGeoErr && fbGeoErr.code === 2) {
+        throw new Error('Sinyal lokasi/GPS tidak tersedia. Pastikan GPS atau Lokasi perangkat aktif.');
+      }
+      throw new Error('Waktu tunggu GPS habis. Pastikan Lokasi/GPS aktif lalu coba lagi.');
+    }
+  }
 }

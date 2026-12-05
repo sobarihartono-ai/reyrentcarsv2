@@ -64,34 +64,121 @@ export interface MapMarkerItem {
 
 interface PolylineOverlayProps {
   points: TrackingPoint[];
+  fitOnChange?: boolean;
+  strokeColor?: string;
 }
 
-const PolylineOverlay: React.FC<PolylineOverlayProps> = ({ points }) => {
+const PolylineOverlay: React.FC<PolylineOverlayProps> = ({
+  points,
+  fitOnChange = false,
+  strokeColor = '#D4AF37',
+}) => {
   const map = useMap();
   const mapsLib = useMapsLibrary('maps');
   const coreLib = useMapsLibrary('core');
+  const polylineRef = useRef<{ setMap: (target: unknown) => void } | null>(null);
+  const pointsRef = useRef<TrackingPoint[]>(points);
+  pointsRef.current = points;
+  const pointsKey = points.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join('|');
 
   useEffect(() => {
-    if (!map || !mapsLib || !coreLib || points.length < 2) return;
+    const currentPoints = pointsRef.current;
+    if (!map || !mapsLib || !coreLib || currentPoints.length < 2) return;
 
-    const path = points.map((p) => ({ lat: p.lat, lng: p.lng }));
+    const path = currentPoints.map((p) => ({ lat: p.lat, lng: p.lng }));
     const polyline = new mapsLib.Polyline({
       path,
       geodesic: true,
-      strokeColor: '#D4AF37',
+      strokeColor,
       strokeOpacity: 0.95,
       strokeWeight: 4,
     });
     polyline.setMap(map);
+    polylineRef.current = polyline;
 
-    const bounds = new coreLib.LatLngBounds();
-    path.forEach((pt) => bounds.extend(pt));
-    map.fitBounds(bounds, 48);
+    if (fitOnChange) {
+      const bounds = new coreLib.LatLngBounds();
+      path.forEach((pt) => bounds.extend(pt));
+      map.fitBounds(bounds, 48);
+    }
 
     return () => {
       polyline.setMap(null);
+      polylineRef.current = null;
     };
-  }, [map, mapsLib, coreLib, points]);
+  }, [map, mapsLib, coreLib, pointsKey, fitOnChange, strokeColor]);
+
+  return null;
+};
+
+interface MapBoundsControllerProps {
+  markers: MapMarkerItem[];
+  routePoints: TrackingPoint[];
+  multiRoutePoints: TrackingPoint[][];
+  center?: { lat: number; lng: number };
+  zoom: number;
+}
+
+const MapBoundsController: React.FC<MapBoundsControllerProps> = ({
+  markers,
+  routePoints,
+  multiRoutePoints,
+  center,
+  zoom,
+}) => {
+  const map = useMap();
+  const coreLib = useMapsLibrary('core');
+  const hasCenter = Boolean(center);
+
+  const dataRef = useRef({ markers, routePoints, multiRoutePoints });
+  dataRef.current = { markers, routePoints, multiRoutePoints };
+
+  const coordsKey = [
+    ...markers.map((m) => `${m.id}:${m.lat.toFixed(5)},${m.lng.toFixed(5)}`),
+    ...routePoints.slice(0, 1).map((p) => `r0:${p.lat.toFixed(5)},${p.lng.toFixed(5)}`),
+    ...routePoints.slice(-1).map((p) => `rN:${p.lat.toFixed(5)},${p.lng.toFixed(5)}`),
+    ...multiRoutePoints.map((r, idx) =>
+      r.length > 0 ? `m${idx}:${r[0].lat.toFixed(5)},${r[r.length - 1].lng.toFixed(5)}` : ''
+    ),
+  ].join('|');
+
+  useEffect(() => {
+    if (!map || !coreLib || hasCenter) return;
+
+    const { markers: curMarkers, routePoints: curRoute, multiRoutePoints: curMulti } = dataRef.current;
+    const allCoords: Array<{ lat: number; lng: number }> = [];
+    for (const m of curMarkers) {
+      if (Number.isFinite(m.lat) && Number.isFinite(m.lng)) {
+        allCoords.push({ lat: m.lat, lng: m.lng });
+      }
+    }
+    for (const p of curRoute) {
+      if (Number.isFinite(p.lat) && Number.isFinite(p.lng)) {
+        allCoords.push({ lat: p.lat, lng: p.lng });
+      }
+    }
+    for (const route of curMulti) {
+      for (const p of route) {
+        if (Number.isFinite(p.lat) && Number.isFinite(p.lng)) {
+          allCoords.push({ lat: p.lat, lng: p.lng });
+        }
+      }
+    }
+
+    if (allCoords.length === 0) return;
+
+    if (allCoords.length === 1) {
+      map.panTo(allCoords[0]);
+      if ((map.getZoom() || 0) < Math.max(zoom, 14)) {
+        map.setZoom(Math.max(zoom, 14));
+      }
+      return;
+    }
+
+    const bounds = new coreLib.LatLngBounds();
+    allCoords.forEach((pt) => bounds.extend(pt));
+    map.fitBounds(bounds, 48);
+  }, [map, coreLib, coordsKey, hasCenter, zoom]);
 
   return null;
 };
@@ -216,6 +303,7 @@ function buildPopupElement(item: MapMarkerItem): HTMLElement {
 interface InteractiveOsmMapProps {
   markers: MapMarkerItem[];
   routePoints: TrackingPoint[];
+  multiRoutePoints: TrackingPoint[][];
   effectiveCenter: { lat: number; lng: number };
   center?: { lat: number; lng: number };
   zoom: number;
@@ -224,6 +312,7 @@ interface InteractiveOsmMapProps {
 const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
   markers,
   routePoints,
+  multiRoutePoints,
   effectiveCenter,
   center,
   zoom,
@@ -289,6 +378,18 @@ const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
       latLngs.forEach((pt) => boundsCoords.push(pt));
     }
 
+    for (const route of multiRoutePoints) {
+      if (route.length > 1) {
+        const latLngs: Array<[number, number]> = route.map((p) => [p.lat, p.lng]);
+        L.polyline(latLngs, {
+          color: '#D4AF37',
+          weight: 3.5,
+          opacity: 0.88,
+        }).addTo(layerGroup);
+        latLngs.forEach((pt) => boundsCoords.push(pt));
+      }
+    }
+
     for (const item of markers) {
       if (!Number.isFinite(item.lat) || !Number.isFinite(item.lng)) continue;
 
@@ -326,7 +427,7 @@ const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
     } else if (!center && boundsCoords.length === 1) {
       map.setView(boundsCoords[0], Math.max(zoom, 14));
     }
-  }, [markers, routePoints, center, zoom]);
+  }, [markers, routePoints, multiRoutePoints, center, zoom]);
 
   return <div ref={containerRef} className="w-full h-full z-0" />;
 };
@@ -334,6 +435,7 @@ const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
 interface GoogleMapViewerProps {
   markers: MapMarkerItem[];
   routePoints?: TrackingPoint[];
+  multiRoutePoints?: TrackingPoint[][];
   heightClass?: string;
   center?: { lat: number; lng: number };
   zoom?: number;
@@ -342,6 +444,7 @@ interface GoogleMapViewerProps {
 export const GoogleMapViewer: React.FC<GoogleMapViewerProps> = ({
   markers,
   routePoints = [],
+  multiRoutePoints = [],
   heightClass = 'h-[360px]',
   center,
   zoom = 13,
@@ -369,17 +472,24 @@ export const GoogleMapViewer: React.FC<GoogleMapViewerProps> = ({
   }, []);
 
   useEffect(() => {
-    const onQuotaOrAuthError = () => setGoogleMapFailed(true);
-    window.addEventListener('gmp-quota-exceeded', onQuotaOrAuthError);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaOrAuthError);
+    const onFallback = () => setGoogleMapFailed(true);
+    window.addEventListener('gmp-quota-exceeded', onFallback);
+    window.addEventListener('gmp-map-fallback', onFallback);
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', onFallback);
+      window.removeEventListener('gmp-map-fallback', onFallback);
+    };
   }, []);
 
+  const firstMultiPt = multiRoutePoints.find((r) => r.length > 0)?.[0];
   const effectiveCenter =
     center ||
     (markers.length > 0
       ? { lat: markers[0].lat, lng: markers[0].lng }
       : routePoints.length > 0
       ? { lat: routePoints[0].lat, lng: routePoints[0].lng }
+      : firstMultiPt
+      ? { lat: firstMultiPt.lat, lng: firstMultiPt.lng }
       : DEFAULT_CENTER);
 
   const useGoogleMaps = keyResolved && Boolean(apiKey) && !googleMapFailed;
@@ -398,23 +508,34 @@ export const GoogleMapViewer: React.FC<GoogleMapViewerProps> = ({
             internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
             style={{ width: '100%', height: '100%' }}
           >
+            <MapBoundsController
+              markers={markers}
+              routePoints={routePoints}
+              multiRoutePoints={multiRoutePoints}
+              center={center}
+              zoom={zoom}
+            />
             {markers.map((m) => (
               <MarkerWithPopup key={m.id} item={m} />
             ))}
-            {routePoints.length > 1 && <PolylineOverlay points={routePoints} />}
+            {routePoints.length > 1 && <PolylineOverlay points={routePoints} fitOnChange />}
+            {multiRoutePoints.map((pts, idx) =>
+              pts.length > 1 ? <PolylineOverlay key={`route-${idx}`} points={pts} /> : null
+            )}
           </GoogleMapView>
         </APIProvider>
       ) : (
         <InteractiveOsmMap
           markers={markers}
           routePoints={routePoints}
+          multiRoutePoints={multiRoutePoints}
           effectiveCenter={effectiveCenter}
           center={center}
           zoom={zoom}
         />
       )}
 
-      {markers.length === 0 && routePoints.length === 0 && (
+      {markers.length === 0 && routePoints.length === 0 && multiRoutePoints.length === 0 && (
         <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex items-center gap-2 rounded-lg bg-[#0B0B0D]/90 px-3 py-1.5 text-xs text-zinc-200 border border-zinc-700 shadow-lg">
           <MapPin className="w-3.5 h-3.5 text-[#D4AF37]" />
           <span>Menunggu titik GPS aktif dari pegawai</span>

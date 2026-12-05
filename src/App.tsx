@@ -302,6 +302,7 @@ export default function App() {
           schedule={schedule}
           settings={settings}
           onLogout={handleLogout}
+          gpsEnabled={!requiresConsentModal}
         />
       )}
       <OfflineIndicator />

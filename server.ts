@@ -682,23 +682,28 @@ async function startServer() {
       return;
     }
 
-    const { gps, photoData, signature, similarityScore, challengePrompt } = req.body as {
-      gps?: {
-        lat: number;
-        lng: number;
-        accuracy?: number;
-        speed?: number;
-        address?: string;
-        mockSuspected?: boolean;
-        mockReason?: string;
-      };
-      photoData?: string;
-      signature?: number[];
-      similarityScore?: number;
-      challengePrompt?: string;
+    const bodyObj = (req.body || {}) as Record<string, unknown>;
+    const rawGps =
+      bodyObj.gps && typeof bodyObj.gps === 'object'
+        ? (bodyObj.gps as Record<string, unknown>)
+        : bodyObj;
+
+    const gps = {
+      lat: Number(rawGps.lat),
+      lng: Number(rawGps.lng),
+      accuracy: Number(rawGps.accuracy || 0),
+      speed: Number(rawGps.speed || 0),
+      address: typeof rawGps.address === 'string' ? rawGps.address : '',
+      mockSuspected: Boolean(rawGps.mockSuspected),
+      mockReason: typeof rawGps.mockReason === 'string' ? rawGps.mockReason : '',
     };
 
-    if (!gps || typeof gps.lat !== 'number' || typeof gps.lng !== 'number') {
+    const { photoData, similarityScore } = bodyObj as {
+      photoData?: string;
+      similarityScore?: number;
+    };
+
+    if (!Number.isFinite(gps.lat) || !Number.isFinite(gps.lng)) {
       res.status(400).json({ error: 'Koordinat GPS tidak valid.' });
       return;
     }
@@ -714,7 +719,11 @@ async function startServer() {
     }
 
     const settings = db.adminSettings.default;
-    if (gps.mockSuspected && !settings.allowMockLocation) {
+    const isLegacyNonSpoofReason =
+      gps.mockReason.includes('Selisih jam') ||
+      gps.mockReason.includes('Akurasi sangat rendah') ||
+      gps.mockReason.includes('Akurasi GPS tepat 0');
+    if (gps.mockSuspected && !isLegacyNonSpoofReason && !settings.allowMockLocation) {
       await saveDb((d) => {
         pushNotification(d, {
           targetRole: 'admin',
@@ -864,21 +873,28 @@ async function startServer() {
       return;
     }
 
-    const { gps, photoData, similarityScore } = req.body as {
-      gps?: {
-        lat: number;
-        lng: number;
-        accuracy?: number;
-        speed?: number;
-        address?: string;
-        mockSuspected?: boolean;
-        mockReason?: string;
-      };
+    const bodyObj = (req.body || {}) as Record<string, unknown>;
+    const rawGps =
+      bodyObj.gps && typeof bodyObj.gps === 'object'
+        ? (bodyObj.gps as Record<string, unknown>)
+        : bodyObj;
+
+    const gps = {
+      lat: Number(rawGps.lat),
+      lng: Number(rawGps.lng),
+      accuracy: Number(rawGps.accuracy || 0),
+      speed: Number(rawGps.speed || 0),
+      address: typeof rawGps.address === 'string' ? rawGps.address : '',
+      mockSuspected: Boolean(rawGps.mockSuspected),
+      mockReason: typeof rawGps.mockReason === 'string' ? rawGps.mockReason : '',
+    };
+
+    const { photoData, similarityScore } = bodyObj as {
       photoData?: string;
       similarityScore?: number;
     };
 
-    if (!gps || typeof gps.lat !== 'number' || typeof gps.lng !== 'number') {
+    if (!Number.isFinite(gps.lat) || !Number.isFinite(gps.lng)) {
       res.status(400).json({ error: 'Koordinat GPS tidak valid.' });
       return;
     }

@@ -494,12 +494,14 @@ export async function handleStaticApiFallback<T>(
     const emp = targetEmpId ? db.employees[targetEmpId] : undefined;
     if (!emp) throw new StaticFallbackError(404, 'Data pegawai tidak ditemukan.');
 
-    const lat = Number(body.lat);
-    const lng = Number(body.lng);
-    const accuracy = typeof body.accuracy === 'number' ? body.accuracy : 0;
-    const address = typeof body.address === 'string' ? body.address : '';
-    const mockSuspected = Boolean(body.mockSuspected);
-    const mockReason = typeof body.mockReason === 'string' ? body.mockReason : '';
+    const gpsInput =
+      body.gps && typeof body.gps === 'object' ? (body.gps as Record<string, unknown>) : body;
+    const lat = Number(gpsInput.lat);
+    const lng = Number(gpsInput.lng);
+    const accuracy = typeof gpsInput.accuracy === 'number' ? gpsInput.accuracy : 0;
+    const address = typeof gpsInput.address === 'string' ? gpsInput.address : '';
+    const mockSuspected = Boolean(gpsInput.mockSuspected);
+    const mockReason = typeof gpsInput.mockReason === 'string' ? gpsInput.mockReason : '';
 
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       throw new StaticFallbackError(400, 'Koordinat GPS wajib tersedia.');
@@ -514,7 +516,7 @@ export async function handleStaticApiFallback<T>(
     const dateWib = formatWibDate(now);
     const timeStr = formatWibTime(now);
     const wibDisplay = formatWibFull(now);
-    const attId = `${emp.id}_${dateWib}`;
+    const attId = `att-${emp.id}-${dateWib}`;
     const existing = db.attendance[attId];
 
     if (existing?.checkInTime && !existing.reClockInApproved) {
@@ -554,7 +556,7 @@ export async function handleStaticApiFallback<T>(
     );
     let tripId = activeTrips[0]?.id || '';
     if (!tripId) {
-      tripId = `trip-auto-${emp.id}-${now.getTime()}`;
+      tripId = `trip-${emp.id}-${now.getTime()}`;
       const startPt: TrackingPoint = { lat, lng, ts: now.getTime(), wibTime: timeStr, accuracy: Math.round(accuracy || 0) };
       db.trackingHistory[tripId] = {
         id: tripId,
@@ -562,7 +564,7 @@ export async function handleStaticApiFallback<T>(
         employeeName: emp.fullName,
         uid: emp.linkedUid || session.sub,
         dateWib,
-        purpose: 'Tugas Harian (Tracker Otomatis)',
+        purpose: `Absensi & Tugas Harian (${timeStr} WIB)`,
         status: 'active',
         startTimeWib: timeStr,
         startLat: lat,
@@ -598,12 +600,12 @@ export async function handleStaticApiFallback<T>(
       targetEmployeeId: emp.id,
       uid: emp.linkedUid || session.sub,
       category: evalIn.isLate ? 'late' : 'check_in',
-      title: evalIn.isLate ? 'Pegawai Terlambat Absen Masuk' : 'Pegawai Absen Masuk',
+      title: evalIn.isLate ? 'Pegawai Terlambat Masuk (Tracker Aktif)' : 'Pegawai Mulai Absen Masuk',
       message: `${emp.fullName} absen masuk pukul ${timeStr} WIB di ${resolvedAddress}${
         evalIn.isLate ? ` (Terlambat ${evalIn.lateMinutes} menit)` : ''
       }.`,
     });
-    pushAudit(db, session.sub, emp.username, session.role, 'Absen Masuk', 'attendance', attId, `Absen masuk ${timeStr} WIB`);
+    pushAudit(db, session.sub, emp.username, session.role, 'Absen Masuk & Tracker Otomatis', 'attendance', attId, `Absen masuk ${timeStr} WIB`);
     saveDb(db);
     return { ok: true, attendance: db.attendance[attId], timeStr } as T;
   }
@@ -614,12 +616,14 @@ export async function handleStaticApiFallback<T>(
     const emp = targetEmpId ? db.employees[targetEmpId] : undefined;
     if (!emp) throw new StaticFallbackError(404, 'Data pegawai tidak ditemukan.');
 
-    const lat = Number(body.lat);
-    const lng = Number(body.lng);
-    const accuracy = typeof body.accuracy === 'number' ? body.accuracy : 0;
-    const address = typeof body.address === 'string' ? body.address : '';
-    const mockSuspected = Boolean(body.mockSuspected);
-    const mockReason = typeof body.mockReason === 'string' ? body.mockReason : '';
+    const gpsInput =
+      body.gps && typeof body.gps === 'object' ? (body.gps as Record<string, unknown>) : body;
+    const lat = Number(gpsInput.lat);
+    const lng = Number(gpsInput.lng);
+    const accuracy = typeof gpsInput.accuracy === 'number' ? gpsInput.accuracy : 0;
+    const address = typeof gpsInput.address === 'string' ? gpsInput.address : '';
+    const mockSuspected = Boolean(gpsInput.mockSuspected);
+    const mockReason = typeof gpsInput.mockReason === 'string' ? gpsInput.mockReason : '';
 
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       throw new StaticFallbackError(400, 'Koordinat GPS wajib tersedia.');
@@ -629,8 +633,8 @@ export async function handleStaticApiFallback<T>(
     const dateWib = formatWibDate(now);
     const timeStr = formatWibTime(now);
     const wibDisplay = formatWibFull(now);
-    const attId = `${emp.id}_${dateWib}`;
-    const existing = db.attendance[attId];
+    const attId = `att-${emp.id}-${dateWib}`;
+    const existing = db.attendance[attId] || db.attendance[`${emp.id}_${dateWib}`];
 
     if (!existing?.checkInTime) {
       throw new StaticFallbackError(400, 'Anda belum melakukan Absen Masuk hari ini.');
@@ -651,6 +655,7 @@ export async function handleStaticApiFallback<T>(
 
     db.attendance[attId] = {
       ...existing,
+      id: attId,
       checkOutTime: timeStr,
       checkOutEpoch: now.getTime(),
       checkOutLat: lat,
@@ -739,8 +744,8 @@ export async function handleStaticApiFallback<T>(
     const dateWib = formatWibDate(now);
     const timeStr = formatWibTime(now);
     const wibDisplay = formatWibFull(now);
-    const attId = `${emp.id}_${dateWib}`;
-    const todayAtt = db.attendance[attId];
+    const attId = `att-${emp.id}-${dateWib}`;
+    const todayAtt = db.attendance[attId] || db.attendance[`${emp.id}_${dateWib}`];
     const isWorkingNow = Boolean(todayAtt?.checkInTime && !todayAtt?.checkOutTime);
 
     let activeTrip = Object.values(db.trackingHistory).find(

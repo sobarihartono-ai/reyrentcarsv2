@@ -122,7 +122,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [filterEmployeeId, setFilterEmployeeId] = useState<string>('all');
 
   const [detailEmployee, setDetailEmployee] = useState<Employee | null>(null);
-  const [selectedTrip, setSelectedTrip] = useState<TrackingTrip | null>(null);
+  const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Employee CRUD Modal
@@ -245,6 +245,62 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   }, [employees, attendanceList, locations, leaves, todayWib, nowWib]);
 
+  const effectiveLocations = useMemo(() => {
+    const byEmp: Record<string, EmployeeLocation> = {};
+    for (const loc of locations) {
+      byEmp[loc.employeeId] = loc;
+    }
+    // Fallback: if an active trip or checked-in attendance exists without a locations entry yet, synthesize one
+    for (const tr of trips) {
+      if (tr.status === 'active' && !byEmp[tr.employeeId]) {
+        const lastPt = tr.points?.[tr.points.length - 1];
+        byEmp[tr.employeeId] = {
+          employeeId: tr.employeeId,
+          employeeName: tr.employeeName,
+          uid: tr.uid,
+          lat: lastPt?.lat ?? tr.startLat,
+          lng: lastPt?.lng ?? tr.startLng,
+          accuracy: lastPt?.accuracy ?? 0,
+          speed: 0,
+          address: tr.startAddress || `${tr.startLat.toFixed(5)}, ${tr.startLng.toFixed(5)}`,
+          isTracking: true,
+          isOnline: true,
+          activeTripId: tr.id,
+          mockSuspected: false,
+          lastUpdatedWib: `${tr.dateWib} ${lastPt?.wibTime || tr.startTimeWib} WIB`,
+          updatedAt: tr.updatedAt || tr.createdAt || new Date().toISOString(),
+        };
+      }
+    }
+    for (const row of monitoringRows) {
+      const att = row.attendance;
+      if (att?.checkInTime && !att.checkOutTime && att.checkInLat && att.checkInLng && !byEmp[row.employee.id]) {
+        byEmp[row.employee.id] = {
+          employeeId: row.employee.id,
+          employeeName: row.employee.fullName,
+          uid: att.uid,
+          lat: att.checkInLat,
+          lng: att.checkInLng,
+          accuracy: att.checkInAccuracy || 0,
+          speed: 0,
+          address: att.checkInAddress || `${att.checkInLat.toFixed(5)}, ${att.checkInLng.toFixed(5)}`,
+          isTracking: true,
+          isOnline: true,
+          activeTripId: '',
+          mockSuspected: Boolean(att.checkInMockSuspected),
+          lastUpdatedWib: `${att.dateWib} ${att.checkInTime} WIB`,
+          updatedAt: att.updatedAt || new Date().toISOString(),
+        };
+      }
+    }
+    return Object.values(byEmp);
+  }, [locations, trips, monitoringRows]);
+
+  const activeTripRoutes = useMemo(
+    () => trips.filter((t) => t.status === 'active' && (t.points?.length || 0) >= 2).map((t) => t.points),
+    [trips]
+  );
+
   // Required Dashboard KPI Cards
   const kpiStats = useMemo(() => {
     const activeEmps = employees.filter((e) => e.status === 'active');
@@ -259,7 +315,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const sakit = monitoringRows.filter((r) => !r.attendance && r.approvedLeave?.type === 'sakit').length;
     const tidakMasuk = monitoringRows.filter((r) => !r.attendance && r.approvedLeave?.type === 'tidak_masuk').length;
     const belumAbsen = Math.max(0, total - hadir - izin - sakit - tidakMasuk);
-    const dalamPerjalanan = locations.filter((l) => l.isTracking).length;
+    const dalamPerjalanan = effectiveLocations.filter((l) => l.isTracking).length;
 
     return {
       total,
@@ -273,7 +329,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       sudahPulang,
       belumPulang,
     };
-  }, [employees, monitoringRows, locations]);
+  }, [employees, monitoringRows, effectiveLocations]);
 
   const filteredMonitoringRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -619,6 +675,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'settings', label: 'Hak Akses & Sistem', icon: <Settings className="w-4 h-4" /> },
   ];
 
+  const selectedTrip = useMemo(
+    () => trips.find((t) => t.id === selectedTripId) || null,
+    [trips, selectedTripId]
+  );
+
   const selectedTripMarkers: MapMarkerItem[] = useMemo(() => {
     if (!selectedTrip) return [];
     const list: MapMarkerItem[] = [
@@ -632,6 +693,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         badgeType: 'start',
       },
     ];
+    if (selectedTrip.status === 'active' && selectedTrip.points?.length) {
+      const latestPt = selectedTrip.points[selectedTrip.points.length - 1];
+      list.push({
+        id: 'curr',
+        title: `${selectedTrip.employeeName} (Posisi Terkini)`,
+        subtitle: `Aktif · ${selectedTrip.distanceKm} km`,
+        lat: latestPt.lat,
+        lng: latestPt.lng,
+        accuracy: latestPt.accuracy,
+        lastUpdatedWib: `${selectedTrip.dateWib} ${latestPt.wibTime} WIB`,
+        isTracking: true,
+        badgeType: 'employee',
+      });
+    }
     if (selectedTrip.endLat && selectedTrip.endLng) {
       list.push({
         id: 'ed',
@@ -881,7 +956,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       Buka Layar Penuh
                     </button>
                   </div>
-                  <GoogleMapViewer markers={locationsToMarkers(locations)} heightClass="h-[230px]" />
+                  <GoogleMapViewer
+                    markers={locationsToMarkers(effectiveLocations)}
+                    multiRoutePoints={activeTripRoutes}
+                    heightClass="h-[230px]"
+                  />
                 </div>
               </div>
             </div>
@@ -1133,40 +1212,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <MapLegendBadge />
                 </div>
 
-                <GoogleMapViewer markers={locationsToMarkers(locations)} heightClass="h-[420px]" />
+                <GoogleMapViewer
+                  markers={locationsToMarkers(effectiveLocations)}
+                  multiRoutePoints={activeTripRoutes}
+                  heightClass="h-[420px]"
+                />
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
-                  {locations.map((loc) => (
-                    <div
-                      key={loc.employeeId}
-                      className="rounded-xl border border-zinc-800 bg-[#18181D] p-3.5 text-xs space-y-1"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-white">{loc.employeeName}</span>
-                        <span
-                          className={`font-semibold ${
-                            loc.isTracking
-                              ? 'text-[#D4AF37]'
-                              : loc.isOnline
-                              ? 'text-emerald-400'
-                              : 'text-zinc-500'
-                          }`}
-                        >
-                          {loc.isTracking ? 'Dalam Perjalanan' : loc.isOnline ? 'Online' : 'Offline'}
-                        </span>
-                      </div>
-                      <div className="text-zinc-400 truncate">{loc.address || '-'}</div>
-                      <div className="font-mono text-[11px] text-zinc-500">
-                        {loc.lat.toFixed(5)}, {loc.lng.toFixed(5)} · Update: {loc.lastUpdatedWib}
-                      </div>
-                      {loc.mockSuspected && (
-                        <div className="text-red-400 font-semibold flex items-center gap-1">
-                          <ShieldAlert className="w-3.5 h-3.5" /> Indikasi lokasi palsu
+                {effectiveLocations.length === 0 ? (
+                  <p className="text-xs text-zinc-400 pt-2">
+                    Belum ada titik GPS masuk. Titik lokasi muncul otomatis segera setelah pegawai absen masuk atau membuka portal.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
+                    {effectiveLocations.map((loc) => (
+                      <div
+                        key={loc.employeeId}
+                        className="rounded-xl border border-zinc-800 bg-[#18181D] p-3.5 text-xs space-y-1"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-white">{loc.employeeName}</span>
+                          <span
+                            className={`font-semibold ${
+                              loc.isTracking
+                                ? 'text-[#D4AF37]'
+                                : loc.isOnline
+                                ? 'text-emerald-400'
+                                : 'text-zinc-500'
+                            }`}
+                          >
+                            {loc.isTracking ? 'Dalam Perjalanan' : loc.isOnline ? 'Online' : 'Offline'}
+                          </span>
                         </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                        <div className="text-zinc-400 truncate">{loc.address || '-'}</div>
+                        <div className="font-mono text-[11px] text-zinc-500">
+                          {loc.lat.toFixed(5)}, {loc.lng.toFixed(5)} · Update: {loc.lastUpdatedWib}
+                        </div>
+                        {loc.mockSuspected && (
+                          <div className="text-red-400 font-semibold flex items-center gap-1">
+                            <ShieldAlert className="w-3.5 h-3.5" /> Indikasi lokasi palsu
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1176,7 +1265,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="space-y-5">
               <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2 className="text-base font-bold text-[#F6E08B]">Riwayat Jalur Perjalanan Pegawai</h2>
+                  <div>
+                    <h2 className="text-base font-bold text-[#F6E08B]">Tracker Perjalanan & Peta Realtime</h2>
+                    <p className="text-xs text-zinc-400">
+                      Jalur perjalanan aktif pegawai tampil otomatis tanpa perlu klik manual. Pilih riwayat di bawah untuk melihat detail rute tertentu.
+                    </p>
+                  </div>
                   <select
                     value={filterEmployeeId}
                     onChange={(e) => setFilterEmployeeId(e.target.value)}
@@ -1191,9 +1285,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </select>
                 </div>
 
-                {selectedTrip && (
+                {selectedTrip ? (
                   <div className="rounded-xl border border-[#D4AF37]/40 bg-[#18181D] p-4 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <div className="text-sm font-bold text-[#F6E08B]">
                           {selectedTrip.employeeName} — {selectedTrip.purpose}
@@ -1205,16 +1299,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setSelectedTrip(null)}
-                        className="text-xs text-zinc-400 hover:text-white cursor-pointer"
+                        onClick={() => setSelectedTripId(null)}
+                        className="rounded-lg border border-zinc-700 bg-[#121216] px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:text-white cursor-pointer"
                       >
-                        Tutup Peta
+                        Tampilkan Semua Tracker Aktif
                       </button>
                     </div>
                     <GoogleMapViewer
                       markers={selectedTripMarkers}
                       routePoints={selectedTrip.points || []}
-                      heightClass="h-[340px]"
+                      heightClass="h-[360px]"
+                    />
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-[#D4AF37]/30 bg-[#18181D] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-[#F6E08B]">
+                          Peta Tracker Aktif Realtime ({effectiveLocations.filter((l) => l.isTracking).length} Bertugas)
+                        </div>
+                        <div className="text-xs text-zinc-400">
+                          Memperbarui otomatis setiap 5 detik dari lokasi GPS pegawai yang sudah absen masuk.
+                        </div>
+                      </div>
+                      <MapLegendBadge />
+                    </div>
+                    <GoogleMapViewer
+                      markers={locationsToMarkers(
+                        filterEmployeeId === 'all'
+                          ? effectiveLocations
+                          : effectiveLocations.filter((l) => l.employeeId === filterEmployeeId)
+                      )}
+                      multiRoutePoints={
+                        filterEmployeeId === 'all'
+                          ? activeTripRoutes
+                          : trips
+                              .filter(
+                                (t) =>
+                                  t.employeeId === filterEmployeeId &&
+                                  t.status === 'active' &&
+                                  (t.points?.length || 0) >= 2
+                              )
+                              .map((t) => t.points)
+                      }
+                      heightClass="h-[360px]"
                     />
                   </div>
                 )}
@@ -1231,12 +1359,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           className="rounded-xl border border-zinc-800 bg-[#18181D] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                         >
                           <div className="space-y-1">
-                            <div className="font-bold text-white">
-                              {tr.employeeName} · <span className="text-[#F6E08B]">{tr.purpose}</span>
+                            <div className="flex flex-wrap items-center gap-2 font-bold text-white">
+                              <span>{tr.employeeName}</span>
+                              <span className="text-[#F6E08B]">· {tr.purpose}</span>
+                              <span
+                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                  tr.status === 'active'
+                                    ? 'bg-[#D4AF37]/20 text-[#F6E08B]'
+                                    : 'bg-zinc-800 text-zinc-400'
+                                }`}
+                              >
+                                {tr.status === 'active' ? 'Aktif' : 'Selesai'}
+                              </span>
                             </div>
                             <div className="font-mono text-zinc-400">
                               {tr.dateWib} · {tr.startTimeWib} s/d {tr.endTimeWib || 'Aktif'} WIB ·{' '}
-                              {tr.distanceKm} km
+                              {tr.distanceKm} km ({tr.pointsCount} titik)
                             </div>
                             <div className="text-zinc-400">
                               Awal: {tr.startAddress || `${tr.startLat.toFixed(4)}, ${tr.startLng.toFixed(4)}`}
@@ -1244,11 +1382,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </div>
                           <button
                             type="button"
-                            onClick={() => setSelectedTrip(tr)}
+                            onClick={() => setSelectedTripId(tr.id)}
                             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0B0B0D] shrink-0 cursor-pointer"
                           >
                             <Navigation className="w-3.5 h-3.5" />
-                            <span>Lihat Jalur di Peta</span>
+                            <span>{selectedTripId === tr.id ? 'Sedang Ditampilkan' : 'Lihat Jalur di Peta'}</span>
                           </button>
                         </div>
                       ))}

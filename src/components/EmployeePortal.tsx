@@ -52,6 +52,7 @@ interface EmployeePortalProps {
   onLogout: () => void;
   isAdminPreview?: boolean;
   onExitPreview?: () => void;
+  gpsEnabled?: boolean;
 }
 
 const LEAVE_CHOICES: Array<{ value: Extract<LeaveType, 'izin_pribadi' | 'sakit'>; label: string }> = [
@@ -86,6 +87,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   onLogout,
   isAdminPreview = false,
   onExitPreview,
+  gpsEnabled = true,
 }) => {
   const [activeTab, setActiveTab] = useState<EmployeeMenuTab>('check_in');
   const didAutoSelectTabRef = useRef(false);
@@ -99,6 +101,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
   const [attendanceBusy, setAttendanceBusy] = useState(false);
+  const [gpsRefreshing, setGpsRefreshing] = useState(false);
   const [toastMsg, setToastMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Automatic Background GPS State (No Click Needed)
@@ -109,6 +112,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const lastPingEpochRef = useRef<number>(0);
   const lastGeoAddressEpochRef = useRef<number>(0);
   const lastGpsAlertEpochRef = useRef<number>(0);
+  const activeTripRef = useRef<TrackingTrip | null>(null);
+  const todayAttendanceRef = useRef<AttendanceRecord | null>(null);
+  const refreshBootstrapRef = useRef<() => Promise<void>>(async () => {});
 
   // Simplified Leave Form (Izin / Sakit)
   const [leaveType, setLeaveType] = useState<'izin_pribadi' | 'sakit'>('izin_pribadi');
@@ -160,6 +166,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   }, [initialEmployee.id, isAdminPreview]);
 
   useEffect(() => {
+    refreshBootstrapRef.current = refreshBootstrap;
+  }, [refreshBootstrap]);
+
+  useEffect(() => {
     refreshBootstrap();
     const timer = setInterval(refreshBootstrap, 5000);
     return () => clearInterval(timer);
@@ -175,6 +185,14 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     () => trips.find((t) => t.status === 'active') || null,
     [trips]
   );
+
+  useEffect(() => {
+    todayAttendanceRef.current = todayAttendance;
+  }, [todayAttendance]);
+
+  useEffect(() => {
+    activeTripRef.current = activeTrip;
+  }, [activeTrip]);
 
   // Automatically switch initial tab to check_out if employee already checked in today and hasn't checked out yet
   useEffect(() => {
@@ -193,39 +211,40 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     return Math.max(0, Math.round((nowWib.getTime() - todayAttendance.checkInEpoch) / 60000));
   }, [todayAttendance, nowWib]);
 
-  // --- AUTOMATIC BACKGROUND GPS TRACKER (NO MANUAL CLICK REQUIRED) ---
-  useEffect(() => {
-    if (isAdminPreview) return;
-    if (!navigator.geolocation) {
-      setGpsError('Perangkat tidak mendukung GPS.');
-      return;
-    }
-
-    const sendAutoPing = async (
-      latitude: number,
-      longitude: number,
-      accuracy: number,
-      speed: number | null,
-      mockSuspected: boolean,
-      mockReason: string
+  const syncGpsPing = useCallback(
+    async (
+      gpsInput: {
+        lat: number;
+        lng: number;
+        accuracy: number;
+        speedKmh: number;
+        address?: string;
+        mockSuspected: boolean;
+        mockReason: string;
+      },
+      force = false
     ) => {
       const nowMs = Date.now();
-      let address = latestGpsRef.current?.address || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+      let address = gpsInput.address || latestGpsRef.current?.address || `${gpsInput.lat.toFixed(5)}, ${gpsInput.lng.toFixed(5)}`;
 
-      // Resolve human-readable address periodically (every 45s or first time)
-      if (nowMs - lastGeoAddressEpochRef.current > 45000 || !latestGpsRef.current?.address) {
+      if (
+        !gpsInput.address &&
+        (nowMs - lastGeoAddressEpochRef.current > 45000 ||
+          !latestGpsRef.current?.address ||
+          latestGpsRef.current.address.startsWith('Koordinat '))
+      ) {
         lastGeoAddressEpochRef.current = nowMs;
-        address = await reverseGeocodeViaProxy(latitude, longitude);
+        address = await reverseGeocodeViaProxy(gpsInput.lat, gpsInput.lng);
       }
 
       const gpsSnap: GpsPositionResult & { capturedAtMs: number } = {
-        lat: latitude,
-        lng: longitude,
-        accuracy: Math.round(accuracy),
-        speed: speed ? Math.round(speed * 3.6) : 0,
+        lat: gpsInput.lat,
+        lng: gpsInput.lng,
+        accuracy: Math.round(gpsInput.accuracy || 0),
+        speed: Math.round(gpsInput.speedKmh || 0),
         address,
-        mockSuspected,
-        mockReason,
+        mockSuspected: gpsInput.mockSuspected,
+        mockReason: gpsInput.mockReason,
         timestampMs: nowMs,
         capturedAtMs: nowMs,
       };
@@ -233,8 +252,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       setLiveGps(gpsSnap);
       setGpsError(null);
 
-      // Throttle server sync to every 12s (immediate on first fix)
-      if (nowMs - lastPingEpochRef.current < 12000) return;
+      if (!force && nowMs - lastPingEpochRef.current < 10000) return;
       lastPingEpochRef.current = nowMs;
 
       const pingPayload = {
@@ -247,12 +265,13 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         mockSuspected: gpsSnap.mockSuspected,
       };
 
+      const currentActiveTrip = activeTripRef.current;
       if (!navigator.onLine) {
-        if (activeTrip) {
+        if (currentActiveTrip) {
           enqueueOfflineSync({
-            id: `trip-pt-${activeTrip.id}-${nowMs}`,
+            id: `trip-pt-${currentActiveTrip.id}-${nowMs}`,
             action: 'trip_point',
-            endpoint: `/api/tracking/${activeTrip.id}/point`,
+            endpoint: `/api/tracking/${currentActiveTrip.id}/point`,
             payload: pingPayload,
             createdAtIso: new Date().toISOString(),
           });
@@ -265,22 +284,116 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           method: 'POST',
           body: JSON.stringify(pingPayload),
         });
-        await refreshBootstrap();
+        await refreshBootstrapRef.current();
       } catch {
-        // Retry automatically on next watch update
+        // Retry automatically on next heartbeat/watch update
+      }
+    },
+    [employee.id]
+  );
+
+  // --- AUTOMATIC BACKGROUND GPS TRACKER (STABLE, NO RESTART LOOP) ---
+  useEffect(() => {
+    if (isAdminPreview || !gpsEnabled) return;
+    if (!navigator.geolocation) {
+      setGpsError('Perangkat tidak mendukung GPS.');
+      return;
+    }
+
+    let disposed = false;
+
+    const acquireInitialOrHeartbeat = async (forcePing: boolean) => {
+      if (disposed) return;
+      try {
+        const fresh = await getCurrentGpsPosition();
+        if (disposed) return;
+        await syncGpsPing(
+          {
+            lat: fresh.lat,
+            lng: fresh.lng,
+            accuracy: fresh.accuracy,
+            speedKmh: fresh.speed,
+            address: fresh.address,
+            mockSuspected: fresh.mockSuspected,
+            mockReason: fresh.mockReason,
+          },
+          forcePing
+        );
+      } catch (err) {
+        if (disposed) return;
+        const cached = latestGpsRef.current;
+        if (cached) {
+          await syncGpsPing(
+            {
+              lat: cached.lat,
+              lng: cached.lng,
+              accuracy: cached.accuracy,
+              speedKmh: cached.speed,
+              address: cached.address,
+              mockSuspected: cached.mockSuspected,
+              mockReason: cached.mockReason,
+            },
+            forcePing
+          );
+        } else {
+          setGpsError(err instanceof Error ? err.message : 'GPS belum aktif. Aktifkan lokasi perangkat.');
+        }
       }
     };
 
+    // Immediate initial GPS lock + ping
+    acquireInitialOrHeartbeat(true);
+
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
+        if (disposed) return;
         const { latitude, longitude, accuracy, speed } = pos.coords;
         const { mockSuspected, mockReason } = detectMockLocationHeuristics(latitude, longitude, accuracy, speed);
-        sendAutoPing(latitude, longitude, accuracy, speed, mockSuspected, mockReason);
+        syncGpsPing(
+          {
+            lat: latitude,
+            lng: longitude,
+            accuracy,
+            speedKmh: speed ? Math.round(speed * 3.6) : 0,
+            mockSuspected,
+            mockReason,
+          },
+          false
+        );
       },
       async (err) => {
-        setGpsError(`GPS belum aktif / izin ditolak: ${err.message}`);
+        if (disposed) return;
+        if (err.code === err.PERMISSION_DENIED) {
+          setGpsError('Izin GPS ditolak. Aktifkan izin lokasi pada browser/HP Android Anda.');
+        } else {
+          // Try network/Wi-Fi fallback before declaring error
+          try {
+            const fallback = await getCurrentGpsPosition();
+            if (!disposed) {
+              await syncGpsPing(
+                {
+                  lat: fallback.lat,
+                  lng: fallback.lng,
+                  accuracy: fallback.accuracy,
+                  speedKmh: fallback.speed,
+                  address: fallback.address,
+                  mockSuspected: fallback.mockSuspected,
+                  mockReason: fallback.mockReason,
+                },
+                false
+              );
+              return;
+            }
+          } catch {
+            if (!disposed && !latestGpsRef.current) {
+              setGpsError(`GPS belum aktif: ${err.message || 'Sinyal GPS tidak tersedia'}`);
+            }
+          }
+        }
+
         const nowMs = Date.now();
-        if (todayAttendance?.checkInEpoch && !todayAttendance?.checkOutTime && nowMs - lastGpsAlertEpochRef.current > 60000) {
+        const attNow = todayAttendanceRef.current;
+        if (attNow?.checkInEpoch && !attNow?.checkOutTime && nowMs - lastGpsAlertEpochRef.current > 60000) {
           lastGpsAlertEpochRef.current = nowMs;
           try {
             await apiRequest('/api/notifications/admin-alert', {
@@ -296,28 +409,70 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           }
         }
       },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 }
     );
 
+    // Heartbeat every 15s so stationary employees continue syncing tracker to Admin
+    const heartbeatTimer = window.setInterval(() => {
+      if (disposed) return;
+      const cached = latestGpsRef.current;
+      if (cached && Date.now() - cached.capturedAtMs < 25000) {
+        syncGpsPing(
+          {
+            lat: cached.lat,
+            lng: cached.lng,
+            accuracy: cached.accuracy,
+            speedKmh: cached.speed,
+            address: cached.address,
+            mockSuspected: cached.mockSuspected,
+            mockReason: cached.mockReason,
+          },
+          true
+        );
+      } else {
+        acquireInitialOrHeartbeat(true);
+      }
+    }, 15000);
+
     return () => {
+      disposed = true;
+      window.clearInterval(heartbeatTimer);
       if (watchIdRef.current !== null && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
       }
     };
-  }, [
-    employee.id,
-    employee.fullName,
-    isAdminPreview,
-    activeTrip,
-    todayAttendance?.checkInEpoch,
-    todayAttendance?.checkOutTime,
-    refreshBootstrap,
-  ]);
+  }, [employee.id, employee.fullName, isAdminPreview, gpsEnabled, syncGpsPing]);
+
+  const handleManualGpsRefresh = async () => {
+    setGpsRefreshing(true);
+    try {
+      const fresh = await getCurrentGpsPosition();
+      await syncGpsPing(
+        {
+          lat: fresh.lat,
+          lng: fresh.lng,
+          accuracy: fresh.accuracy,
+          speedKmh: fresh.speed,
+          address: fresh.address,
+          mockSuspected: fresh.mockSuspected,
+          mockReason: fresh.mockReason,
+        },
+        true
+      );
+      showToast('success', `GPS berhasil dikunci (±${fresh.accuracy} m).`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal mengakses GPS perangkat.';
+      setGpsError(msg);
+      showToast('error', msg);
+    } finally {
+      setGpsRefreshing(false);
+    }
+  };
 
   const acquireGpsForAttendance = async (): Promise<GpsPositionResult> => {
     const cached = latestGpsRef.current;
-    if (cached && Date.now() - cached.capturedAtMs < 15000) {
+    if (cached && Date.now() - cached.capturedAtMs < 60000) {
       const addr =
         cached.address && !cached.address.startsWith('Koordinat ')
           ? cached.address
@@ -327,7 +482,23 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         address: addr,
       };
     }
-    return getCurrentGpsPosition();
+
+    try {
+      const fresh = await getCurrentGpsPosition();
+      const snap = { ...fresh, capturedAtMs: Date.now() };
+      latestGpsRef.current = snap;
+      setLiveGps(snap);
+      setGpsError(null);
+      return fresh;
+    } catch (err) {
+      if (cached) {
+        return {
+          ...cached,
+          address: cached.address || `${cached.lat.toFixed(6)}, ${cached.lng.toFixed(6)}`,
+        };
+      }
+      throw err;
+    }
   };
 
   // --- ONE-TAP ABSEN MASUK (TANPA WAJAH, TRACKER OTOMATIS AKTIF) ---
@@ -350,7 +521,21 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      lastPingEpochRef.current = 0;
       await refreshBootstrap();
+      // Immediate follow-up tracker ping so Admin sees live status right away
+      syncGpsPing(
+        {
+          lat: gps.lat,
+          lng: gps.lng,
+          accuracy: gps.accuracy,
+          speedKmh: gps.speed,
+          address: gps.address,
+          mockSuspected: gps.mockSuspected,
+          mockReason: gps.mockReason,
+        },
+        true
+      ).catch(() => {});
       setActiveTab('check_out');
       showToast(
         'success',
@@ -367,7 +552,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         });
         showToast('success', 'Mode Offline: Absen masuk disimpan & akan disinkronkan otomatis.');
       } else {
-        showToast('error', err instanceof Error ? err.message : 'Gagal absen masuk. Pastikan izin GPS aktif.');
+        const msg = err instanceof Error ? err.message : 'Gagal absen masuk. Pastikan izin GPS aktif.';
+        setGpsError(msg);
+        showToast('error', msg);
       }
     } finally {
       setAttendanceBusy(false);
@@ -411,7 +598,8 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         });
         showToast('success', 'Mode Offline: Absen pulang tersimpan & siap disinkronkan.');
       } else {
-        showToast('error', err instanceof Error ? err.message : 'Gagal absen pulang. Pastikan izin GPS aktif.');
+        const msg = err instanceof Error ? err.message : 'Gagal absen pulang. Pastikan izin GPS aktif.';
+        showToast('error', msg);
       }
     } finally {
       setAttendanceBusy(false);
@@ -760,10 +948,20 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-zinc-800 bg-[#18181D] p-3.5 text-xs space-y-1">
-                  <div className="flex items-center gap-1.5 font-semibold text-[#F6E08B]">
-                    <MapPin className="w-3.5 h-3.5" />
-                    <span>Lokasi Terdeteksi Otomatis</span>
+                <div className="rounded-xl border border-zinc-800 bg-[#18181D] p-3.5 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-[#F6E08B]">
+                      <MapPin className="w-3.5 h-3.5" />
+                      <span>Lokasi Terdeteksi Otomatis</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleManualGpsRefresh}
+                      disabled={gpsRefreshing}
+                      className="rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-2.5 py-1 text-[11px] font-bold text-[#F6E08B] hover:bg-[#D4AF37]/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      {gpsRefreshing ? 'Mengunci...' : 'Perbarui GPS'}
+                    </button>
                   </div>
                   <p className="text-zinc-300">
                     {liveGps?.address || (gpsError ? gpsError : 'Mendeteksi lokasi GPS perangkat...')}
@@ -842,10 +1040,20 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   </div>
                 )}
 
-                <div className="rounded-xl border border-zinc-800 bg-[#18181D] p-3.5 text-xs space-y-1">
-                  <div className="flex items-center gap-1.5 font-semibold text-[#F6E08B]">
-                    <MapPin className="w-3.5 h-3.5" />
-                    <span>Lokasi Pulang Terdeteksi</span>
+                <div className="rounded-xl border border-zinc-800 bg-[#18181D] p-3.5 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-[#F6E08B]">
+                      <MapPin className="w-3.5 h-3.5" />
+                      <span>Lokasi Pulang Terdeteksi</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleManualGpsRefresh}
+                      disabled={gpsRefreshing}
+                      className="rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-2.5 py-1 text-[11px] font-bold text-[#F6E08B] hover:bg-[#D4AF37]/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      {gpsRefreshing ? 'Mengunci...' : 'Perbarui GPS'}
+                    </button>
                   </div>
                   <p className="text-zinc-300">
                     {liveGps?.address || (gpsError ? gpsError : 'Mendeteksi lokasi GPS perangkat...')}
