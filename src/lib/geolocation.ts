@@ -20,6 +20,9 @@ export async function reverseGeocodeViaProxy(lat: number, lng: number): Promise<
       window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
       return `Koordinat ${lat.toFixed(6)}, ${lng.toFixed(6)}`;
     }
+    if (!res.ok) {
+      return `Koordinat ${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+    }
     const data = (await res.json()) as { address?: string; quotaExceeded?: boolean };
     if (data.quotaExceeded) {
       window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));

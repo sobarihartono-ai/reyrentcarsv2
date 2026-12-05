@@ -11,28 +11,19 @@ import type {
   UserProfile,
   WorkSchedule,
 } from '../types/app';
-import { handleStaticApiFallback, StaticFallbackError } from './staticBackendFallback';
-
-const TOKEN_KEY = 'rey_rent_car_session_token_v1';
+import {
+  CloudStoreError,
+  getStoredCloudSessionToken,
+  handleCloudApi,
+  setStoredCloudSessionToken,
+} from './cloudStore';
 
 export function getStoredSessionToken(): string {
-  try {
-    return localStorage.getItem(TOKEN_KEY) || '';
-  } catch {
-    return '';
-  }
+  return getStoredCloudSessionToken();
 }
 
 export function setStoredSessionToken(token: string | null): void {
-  try {
-    if (token) {
-      localStorage.setItem(TOKEN_KEY, token);
-    } else {
-      localStorage.removeItem(TOKEN_KEY);
-    }
-  } catch {
-    // Ignore storage restriction
-  }
+  setStoredCloudSessionToken(token);
 }
 
 export class ApiError extends Error {
@@ -43,68 +34,48 @@ export class ApiError extends Error {
   }
 }
 
-async function runFallback<T>(path: string, options: RequestInit, token: string): Promise<T> {
+export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const [pathname] = path.split('?');
+
+  // Server-only utility endpoints (maps key, reverse geocode proxy, server time)
+  if (
+    pathname === '/api/config/maps' ||
+    pathname === '/api/server-time' ||
+    pathname === '/api/geocode/reverse'
+  ) {
+    try {
+      const res = await fetch(path, {
+        ...options,
+        credentials: 'include',
+      });
+      if (res.status === 404 && pathname === '/api/config/maps') {
+        return { apiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '' } as T;
+      }
+      if (!res.ok) {
+        throw new ApiError(res.status, `Permintaan gagal (${res.status})`);
+      }
+      return (await res.json()) as T;
+    } catch (err) {
+      if (pathname === '/api/config/maps') {
+        return { apiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '' } as T;
+      }
+      if (err instanceof ApiError) throw err;
+      throw new ApiError(503, 'Layanan server tidak terjangkau.');
+    }
+  }
+
+  // All application data & auth operations use shared Cloud Firestore database
   try {
-    return await handleStaticApiFallback<T>(path, options, token);
+    return await handleCloudApi<T>(path, options);
   } catch (err) {
-    if (err instanceof StaticFallbackError) {
+    if (err instanceof CloudStoreError) {
       if (err.status === 401) {
-        setStoredSessionToken(null);
+        setStoredCloudSessionToken(null);
       }
       throw new ApiError(err.status, err.message);
     }
     throw err;
   }
-}
-
-export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredSessionToken();
-
-  if (token.startsWith('local.') && path !== '/api/auth/login') {
-    return runFallback<T>(path, options, token);
-  }
-
-  const headers = new Headers(options.headers || {});
-  if (!headers.has('Content-Type') && options.body) {
-    headers.set('Content-Type', 'application/json');
-  }
-  if (token && !token.startsWith('local.')) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-
-  let res: Response;
-  try {
-    res = await fetch(path, {
-      ...options,
-      headers,
-      credentials: 'include',
-    });
-  } catch (err) {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return runFallback<T>(path, options, token);
-    }
-    throw err;
-  }
-
-  const rawText = await res.text().catch(() => '');
-  let data = {} as T & { error?: string };
-  try {
-    data = (rawText ? JSON.parse(rawText) : {}) as T & { error?: string };
-  } catch {
-    data = {} as T & { error?: string };
-  }
-
-  if (res.status === 404 && !data?.error) {
-    return runFallback<T>(path, options, token);
-  }
-
-  if (!res.ok) {
-    if (res.status === 401) {
-      setStoredSessionToken(null);
-    }
-    throw new ApiError(res.status, data?.error || `Permintaan gagal (${res.status})`);
-  }
-  return data;
 }
 
 export interface SessionResponse {

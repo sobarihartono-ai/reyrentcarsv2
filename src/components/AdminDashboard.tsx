@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest, type AdminBootstrapData } from '../lib/apiClient';
+import { subscribeAdminRealtime } from '../lib/cloudStore';
 import { exportToExcel, exportToPdf, printReportView } from '../lib/exportReports';
 import {
   formatMinutesToDuration,
@@ -186,9 +187,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   useEffect(() => {
     refreshBootstrap();
-    const timer = setInterval(refreshBootstrap, 5000);
-    return () => clearInterval(timer);
-  }, [refreshBootstrap]);
+    const unsub = subscribeAdminRealtime({
+      onEmployees: (items) => setEmployees(items),
+      onAttendance: (items) => setAttendanceList(items),
+      onLocations: (items) => setLocations(items),
+      onTrips: (items) => setTrips(items),
+      onLeaves: (items) => setLeaves(items),
+      onNotifications: (items) => setNotifications(items),
+      onMonthlyReports: (items) => setMonthlyReports(items),
+      onAuditLogs: (items) => setAuditLogs(items),
+      onSchedule: (s) => onScheduleChange?.(s),
+      onSettings: (s) => onSettingsChange?.(s),
+    });
+    return () => unsub();
+  }, [refreshBootstrap, onScheduleChange, onSettingsChange]);
 
   const todayWib = formatWibDate(nowWib);
 

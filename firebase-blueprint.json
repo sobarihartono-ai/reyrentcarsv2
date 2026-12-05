@@ -2,16 +2,20 @@
   "entities": {
     "Admin": {
       "title": "Admin",
-      "description": "Akun direktur dan administrator sistem REY RENT CAR.",
+      "description": "Akun direktur dan administrator sistem REY RENT CARS.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "minLength": 3, "maxLength": 160 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "role": { "type": "string", "enum": ["director", "admin"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "passwordHash": { "type": "string", "minLength": 32, "maxLength": 256 },
+        "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "email", "name", "role", "createdAt"]
+      "required": ["uid", "username", "email", "name", "role", "passwordHash", "passwordSalt", "createdAt", "updatedAt"]
     },
     "User": {
       "title": "User",
@@ -295,9 +299,9 @@
     }
   },
   "firestore": {
-    "/admins/{userId}": {
+    "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/Admin" },
-      "description": "Daftar administrator dan direktur REY RENT CAR."
+      "description": "Daftar administrator dan direktur REY RENT CARS."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },

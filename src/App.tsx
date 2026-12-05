@@ -6,6 +6,9 @@ import { EmployeePortal } from './components/EmployeePortal';
 import { LoginScreen } from './components/LoginScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { apiRequest, setStoredSessionToken, type SessionResponse } from './lib/apiClient';
+import { subscribeEmployeeRealtime } from './lib/cloudStore';
+import './lib/firebase';
+import { flushOfflineQueue } from './lib/offlineQueue';
 import { DEFAULT_PRIVACY_POLICY } from './lib/seedData';
 import type { AdminSettings, Employee, UserProfile, WorkSchedule } from './types/app';
 
@@ -72,9 +75,12 @@ export default function App() {
     };
   }, []);
 
-  // Sync employee online/offline presence
+  // Sync employee online/offline presence + cross-device profile/consent realtime updates
   useEffect(() => {
     if (!session || session.role !== 'employee' || !session.employee) return;
+
+    const empId = session.employee.id;
+    const uid = session.uid;
 
     const syncPresence = async (online: boolean) => {
       try {
@@ -87,16 +93,35 @@ export default function App() {
       }
     };
 
-    const onOnline = () => syncPresence(true);
+    const unsub = subscribeEmployeeRealtime(empId, uid, {
+      onUserProfile: (profile) => {
+        setSession((prev) => (prev ? { ...prev, userProfile: profile } : prev));
+      },
+      onEmployee: (emp) => {
+        setSession((prev) => (prev ? { ...prev, employee: emp, displayName: emp.fullName } : prev));
+      },
+      onSchedule: (nextSched) => setSchedule(nextSched),
+      onSettings: (nextSet) => setSettings(nextSet),
+    });
+
+    const onOnline = () => {
+      flushOfflineQueue().catch(() => {});
+      syncPresence(true);
+    };
     const onOffline = () => syncPresence(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
 
+    if (navigator.onLine) {
+      flushOfflineQueue().catch(() => {});
+    }
+
     return () => {
+      unsub();
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, [session]);
+  }, [session?.role, session?.uid, session?.employee?.id]);
 
   const handleLoginSuccess = (nextSession: SessionResponse) => {
     setSession(nextSession);

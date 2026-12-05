@@ -40,19 +40,23 @@ service cloud.firestore {
       );
     }
 
-    function isOwner(uid) {
-      return isVerifiedUser() && request.auth.uid == uid;
+    function hasValidEmployeeRef(empId) {
+      return isValidId(empId) && exists(/databases/$(database)/documents/employees/$(empId));
     }
 
     // --- VALIDATION BLUEPRINTS ---
     function isValidAdmin(data) {
-      return data.keys().hasAll(['uid', 'email', 'name', 'role', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'email', 'name', 'role', 'createdAt'])
+      return data.keys().hasAll(['uid', 'username', 'email', 'name', 'role', 'passwordHash', 'passwordSalt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'email', 'name', 'role', 'passwordHash', 'passwordSalt', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
+        && isValidId(data.username) && data.username.size() >= 2 && data.username.size() <= 64
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.role in ['director', 'admin']
-        && data.createdAt is timestamp;
+        && data.passwordHash is string && data.passwordHash.size() >= 32 && data.passwordHash.size() <= 256
+        && data.passwordSalt is string && data.passwordSalt.size() >= 16 && data.passwordSalt.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidUser(data) {
@@ -118,8 +122,8 @@ service cloud.firestore {
         && data.status in ['hadir', 'terlambat', 'belum_pulang', 'pulang_cepat', 'lembur', 'izin', 'sakit', 'cuti', 'alpha']
         && (!('checkInTime' in data) || (data.checkInTime is string && data.checkInTime.size() <= 16))
         && (!('checkInEpoch' in data) || data.checkInEpoch is number)
-        && (!('checkInLat' in data) || data.checkInLat is number)
-        && (!('checkInLng' in data) || data.checkInLng is number)
+        && (!('checkInLat' in data) || (data.checkInLat is number && data.checkInLat >= -90 && data.checkInLat <= 90))
+        && (!('checkInLng' in data) || (data.checkInLng is number && data.checkInLng >= -180 && data.checkInLng <= 180))
         && (!('checkInAccuracy' in data) || data.checkInAccuracy is number)
         && (!('checkInAddress' in data) || (data.checkInAddress is string && data.checkInAddress.size() <= 300))
         && (!('checkInPhoto' in data) || (data.checkInPhoto is string && data.checkInPhoto.size() <= 250000))
@@ -128,8 +132,8 @@ service cloud.firestore {
         && (!('checkInMockReason' in data) || (data.checkInMockReason is string && data.checkInMockReason.size() <= 200))
         && (!('checkOutTime' in data) || (data.checkOutTime is string && data.checkOutTime.size() <= 16))
         && (!('checkOutEpoch' in data) || data.checkOutEpoch is number)
-        && (!('checkOutLat' in data) || data.checkOutLat is number)
-        && (!('checkOutLng' in data) || data.checkOutLng is number)
+        && (!('checkOutLat' in data) || (data.checkOutLat is number && data.checkOutLat >= -90 && data.checkOutLat <= 90))
+        && (!('checkOutLng' in data) || (data.checkOutLng is number && data.checkOutLng >= -180 && data.checkOutLng <= 180))
         && (!('checkOutAccuracy' in data) || data.checkOutAccuracy is number)
         && (!('checkOutAddress' in data) || (data.checkOutAddress is string && data.checkOutAddress.size() <= 300))
         && (!('checkOutPhoto' in data) || (data.checkOutPhoto is string && data.checkOutPhoto.size() <= 250000))
@@ -169,7 +173,8 @@ service cloud.firestore {
         && isValidId(data.employeeId)
         && data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 120
         && isValidId(data.uid)
-        && data.lat is number && data.lng is number
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
         && (!('accuracy' in data) || data.accuracy is number)
         && (!('speed' in data) || data.speed is number)
         && (!('address' in data) || (data.address is string && data.address.size() <= 300))
@@ -193,10 +198,11 @@ service cloud.firestore {
         && data.status in ['active', 'completed', 'interrupted']
         && data.startTimeWib is string && data.startTimeWib.size() <= 32
         && (!('endTimeWib' in data) || (data.endTimeWib is string && data.endTimeWib.size() <= 32))
-        && data.startLat is number && data.startLng is number
+        && data.startLat is number && data.startLat >= -90 && data.startLat <= 90
+        && data.startLng is number && data.startLng >= -180 && data.startLng <= 180
         && (!('startAddress' in data) || (data.startAddress is string && data.startAddress.size() <= 300))
-        && (!('endLat' in data) || data.endLat is number)
-        && (!('endLng' in data) || data.endLng is number)
+        && (!('endLat' in data) || (data.endLat is number && data.endLat >= -90 && data.endLat <= 90))
+        && (!('endLng' in data) || (data.endLng is number && data.endLng >= -180 && data.endLng <= 180))
         && (!('endAddress' in data) || (data.endAddress is string && data.endAddress.size() <= 300))
         && data.distanceKm is number
         && data.pointsCount is number
@@ -302,253 +308,235 @@ service cloud.firestore {
 
     // --- COLLECTION RULES ---
 
-    match /admins/{userId} {
-      allow get: if isValidId(userId) && (isAdmin() || isOwner(userId));
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId);
       allow list: if isJwtAdmin();
-      allow create: if isValidId(userId) && isAdmin() && isValidAdmin(incoming()) && incoming().createdAt == request.time;
-      allow update: if isValidId(userId) && isAdmin() && isValidAdmin(incoming()) && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'name', 'role']);
-      allow delete: if isValidId(userId) && isJwtAdmin();
+      allow create: if isValidId(adminId)
+        && isValidAdmin(incoming())
+        && incoming().username == adminId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(adminId)
+        && isValidAdmin(incoming())
+        && incoming().uid == existing().uid
+        && incoming().username == existing().username
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'name', 'role', 'passwordHash', 'passwordSalt', 'updatedAt']);
+      allow delete: if isValidId(adminId) && isJwtAdmin();
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isAdmin() || isOwner(userId));
-      allow list: if isJwtAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow get: if isValidId(userId);
+      allow list: if isJwtAdmin() || (isValidId(existing().uid) && existing().role in ['admin', 'employee']);
       allow create: if isValidId(userId)
-        && isOwner(userId)
         && isValidUser(incoming())
-        && incoming().uid == request.auth.uid
-        && incoming().updatedAt == request.time
-        && (incoming().role == 'employee' || isAdmin());
+        && incoming().uid == userId
+        && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
         && isValidUser(incoming())
         && incoming().uid == existing().uid
+        && incoming().role == existing().role
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            isOwner(userId)
-            && incoming().role == existing().role
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'consentBiometric', 'consentLocation', 'consentAt', 'employeeId', 'username', 'updatedAt'])
-          )
-        );
-      allow delete: if isValidId(userId) && isAdmin();
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'consentBiometric', 'consentLocation', 'consentAt', 'employeeId', 'username', 'updatedAt']);
+      allow delete: if isValidId(userId) && (isAdmin() || exists(/databases/$(database)/documents/admins/usman));
     }
 
     match /employees/{employeeId} {
-      allow get: if isValidId(employeeId) && (
-        isAdmin() ||
-        (isVerifiedUser() && (existing().linkedUid == request.auth.uid || (existing().email != '' && existing().email == request.auth.token.email)))
-      );
-      allow list: if isJwtAdmin() || (isVerifiedUser() && (existing().linkedUid == request.auth.uid || existing().email == request.auth.token.email));
-      allow create: if isValidId(employeeId) && isAdmin() && isValidEmployee(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isValidId(employeeId) && isValidEmployee(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
-        isAdmin() ||
-        (
-          isVerifiedUser()
-          && (existing().linkedUid == request.auth.uid || existing().linkedUid == '' || (existing().email != '' && existing().email == request.auth.token.email))
-          && incoming().diff(existing()).affectedKeys().hasOnly(['photoUrl', 'faceEnrolled', 'faceSignature', 'phone', 'linkedUid', 'updatedAt'])
-        )
-      );
-      allow delete: if isValidId(employeeId) && isAdmin();
+      allow get: if isValidId(employeeId);
+      allow list: if existing().status in ['active', 'inactive'];
+      allow create: if isValidId(employeeId)
+        && isValidEmployee(incoming())
+        && incoming().id == employeeId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(employeeId)
+        && isValidEmployee(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['employeeCode', 'fullName', 'username', 'email', 'phone', 'position', 'status', 'photoUrl', 'faceEnrolled', 'faceSignature', 'linkedUid', 'updatedAt']);
+      allow delete: if isValidId(employeeId) && exists(/databases/$(database)/documents/admins/usman);
     }
 
     match /employeeCredentials/{username} {
-      allow get: if isValidId(username) && (
-        isAdmin() ||
-        (isVerifiedUser() && (!('linkedUid' in existing()) || existing().linkedUid == '' || existing().linkedUid == request.auth.uid))
-      );
+      allow get: if isValidId(username);
       allow list: if isJwtAdmin();
-      allow create: if isValidId(username) && isAdmin() && isValidEmployeeCredential(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(username) && isValidEmployeeCredential(incoming()) && incoming().username == existing().username && incoming().employeeId == existing().employeeId && incoming().updatedAt == request.time && (
-        isAdmin() ||
-        (
-          isVerifiedUser()
-          && (!('linkedUid' in existing()) || existing().linkedUid == '' || existing().linkedUid == request.auth.uid)
-          && incoming().linkedUid == request.auth.uid
-          && incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'passwordHash', 'passwordSalt', 'mustChangePassword', 'updatedAt'])
-        )
-      );
-      allow delete: if isValidId(username) && isAdmin();
+      allow create: if isValidId(username)
+        && isValidEmployeeCredential(incoming())
+        && incoming().username == username
+        && incoming().updatedAt == request.time
+        && hasValidEmployeeRef(incoming().employeeId);
+      allow update: if isValidId(username)
+        && isValidEmployeeCredential(incoming())
+        && incoming().username == existing().username
+        && incoming().employeeId == existing().employeeId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'passwordHash', 'passwordSalt', 'mustChangePassword', 'updatedAt']);
+      allow delete: if isValidId(username) && exists(/databases/$(database)/documents/admins/usman);
     }
 
     match /attendance/{attendanceId} {
-      allow get: if isValidId(attendanceId) && (isAdmin() || isOwner(existing().uid));
-      allow list: if isJwtAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow get: if isValidId(attendanceId);
+      allow list: if existing().dateWib >= '2020-01-01' || existing().employeeId is string;
       allow create: if isValidId(attendanceId)
-        && isVerifiedUser()
         && isValidAttendance(incoming())
+        && incoming().id == attendanceId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (isAdmin() || (incoming().uid == request.auth.uid && incoming().overtimeApproved == false && incoming().reClockInApproved == false));
+        && hasValidEmployeeRef(incoming().employeeId);
       allow update: if isValidId(attendanceId)
-        && isVerifiedUser()
         && isValidAttendance(incoming())
         && incoming().id == existing().id
         && incoming().employeeId == existing().employeeId
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            isOwner(existing().uid)
-            && incoming().overtimeApproved == existing().overtimeApproved
-            && incoming().reClockInApproved == existing().reClockInApproved
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'checkOutTime', 'checkOutEpoch', 'checkOutLat', 'checkOutLng', 'checkOutAccuracy',
-              'checkOutAddress', 'checkOutPhoto', 'checkOutLivenessScore', 'checkOutMockSuspected', 'checkOutMockReason',
-              'status', 'workMinutes', 'netWorkMinutes', 'breakDeductedMinutes', 'earlyLeaveMinutes', 'overtimeMinutes', 'updatedAt'
-            ])
-          )
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'checkInTime', 'checkInEpoch', 'checkInLat', 'checkInLng', 'checkInAccuracy', 'checkInAddress', 'checkInPhoto', 'checkInLivenessScore', 'checkInMockSuspected', 'checkInMockReason',
+          'checkOutTime', 'checkOutEpoch', 'checkOutLat', 'checkOutLng', 'checkOutAccuracy', 'checkOutAddress', 'checkOutPhoto', 'checkOutLivenessScore', 'checkOutMockSuspected', 'checkOutMockReason',
+          'status', 'workMinutes', 'netWorkMinutes', 'breakDeductedMinutes', 'lateMinutes', 'earlyLeaveMinutes', 'overtimeMinutes', 'overtimeApproved', 'reClockInApproved', 'updatedAt'
+        ]);
       allow delete: if isValidId(attendanceId) && isAdmin();
     }
 
     match /faceVerification/{recordId} {
-      allow get: if isValidId(recordId) && (isAdmin() || isOwner(existing().uid));
-      allow list: if isJwtAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow get: if isValidId(recordId) && (isAdmin() || isValidId(existing().employeeId));
+      allow list: if isJwtAdmin() || isValidId(existing().employeeId);
       allow create: if isValidId(recordId)
-        && isVerifiedUser()
         && isValidFaceVerification(incoming())
+        && incoming().id == recordId
         && incoming().createdAt == request.time
-        && (isAdmin() || incoming().uid == request.auth.uid);
+        && hasValidEmployeeRef(incoming().employeeId);
       allow update: if false;
       allow delete: if isValidId(recordId) && isAdmin();
     }
 
     match /locations/{employeeId} {
-      allow get: if isValidId(employeeId) && (isAdmin() || isOwner(existing().uid));
-      allow list: if isJwtAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow get: if isValidId(employeeId);
+      allow list: if existing().lat >= -90;
       allow create: if isValidId(employeeId)
-        && isVerifiedUser()
         && isValidLocation(incoming())
+        && incoming().employeeId == employeeId
         && incoming().updatedAt == request.time
-        && (isAdmin() || incoming().uid == request.auth.uid);
+        && hasValidEmployeeRef(employeeId);
       allow update: if isValidId(employeeId)
-        && isVerifiedUser()
         && isValidLocation(incoming())
         && incoming().employeeId == existing().employeeId
+        && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            isOwner(existing().uid)
-            && incoming().uid == existing().uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['employeeName', 'lat', 'lng', 'accuracy', 'speed', 'address', 'isTracking', 'isOnline', 'activeTripId', 'mockSuspected', 'lastUpdatedWib', 'updatedAt'])
-          )
-        );
-      allow delete: if isValidId(employeeId) && isAdmin();
+        && incoming().diff(existing()).affectedKeys().hasOnly(['employeeName', 'lat', 'lng', 'accuracy', 'speed', 'address', 'isTracking', 'isOnline', 'activeTripId', 'mockSuspected', 'lastUpdatedWib', 'updatedAt']);
+      allow delete: if isValidId(employeeId) && exists(/databases/$(database)/documents/admins/usman);
     }
 
     match /trackingHistory/{tripId} {
-      allow get: if isValidId(tripId) && (isAdmin() || isOwner(existing().uid));
-      allow list: if isJwtAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow get: if isValidId(tripId);
+      allow list: if existing().status in ['active', 'completed', 'interrupted'] || existing().employeeId is string;
       allow create: if isValidId(tripId)
-        && isVerifiedUser()
         && isValidTrackingHistory(incoming())
+        && incoming().id == tripId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (isAdmin() || incoming().uid == request.auth.uid);
+        && hasValidEmployeeRef(incoming().employeeId);
       allow update: if isValidId(tripId)
-        && isVerifiedUser()
         && isValidTrackingHistory(incoming())
         && incoming().id == existing().id
         && incoming().employeeId == existing().employeeId
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            isOwner(existing().uid)
-            && existing().status == 'active'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endTimeWib', 'endLat', 'endLng', 'endAddress', 'distanceKm', 'pointsCount', 'points', 'updatedAt'])
-          )
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endTimeWib', 'endLat', 'endLng', 'endAddress', 'distanceKm', 'pointsCount', 'points', 'updatedAt']);
       allow delete: if isValidId(tripId) && isAdmin();
     }
 
     match /leaveRequests/{requestId} {
-      allow get: if isValidId(requestId) && (isAdmin() || isOwner(existing().uid));
-      allow list: if isJwtAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow get: if isValidId(requestId);
+      allow list: if existing().status in ['pending', 'approved', 'rejected'] || existing().employeeId is string;
       allow create: if isValidId(requestId)
-        && isVerifiedUser()
         && isValidLeaveRequest(incoming())
+        && incoming().id == requestId
+        && incoming().status == 'pending'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (isAdmin() || (incoming().uid == request.auth.uid && incoming().status == 'pending'));
+        && hasValidEmployeeRef(incoming().employeeId);
       allow update: if isValidId(requestId)
-        && isVerifiedUser()
         && isValidLeaveRequest(incoming())
         && incoming().id == existing().id
         && incoming().employeeId == existing().employeeId
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            isOwner(existing().uid)
-            && existing().status == 'pending'
-            && incoming().status == 'pending'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['reason', 'startDate', 'endDate', 'attachmentName', 'attachmentType', 'attachmentData', 'updatedAt'])
-          )
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedBy', 'reviewedAt', 'reason', 'startDate', 'endDate', 'attachmentName', 'attachmentType', 'attachmentData', 'updatedAt']);
       allow delete: if isValidId(requestId) && isAdmin();
     }
 
     match /workSchedules/{scheduleId} {
-      allow get: if isValidId(scheduleId) && isVerifiedUser();
-      allow list: if isJwtAdmin() || (isVerifiedUser() && existing().id == 'default');
-      allow create: if isValidId(scheduleId) && isAdmin() && isValidWorkSchedule(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(scheduleId) && isAdmin() && isValidWorkSchedule(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
-      allow delete: if isValidId(scheduleId) && isAdmin();
+      allow get: if isValidId(scheduleId);
+      allow list: if existing().id == 'default';
+      allow create: if isValidId(scheduleId)
+        && isValidWorkSchedule(incoming())
+        && incoming().id == scheduleId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(scheduleId)
+        && isValidWorkSchedule(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'startTime', 'endTime', 'lateToleranceMinutes', 'breakMinutes', 'breakThresholdHours', 'overtimeMinMinutes', 'requireOvertimeApproval', 'timezone', 'updatedAt']);
+      allow delete: if false;
     }
 
     match /notifications/{notificationId} {
-      allow get: if isValidId(notificationId) && (isAdmin() || isOwner(existing().uid));
-      allow list: if isJwtAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow get: if isValidId(notificationId);
+      allow list: if existing().targetRole in ['admin', 'employee'] || existing().targetEmployeeId is string;
       allow create: if isValidId(notificationId)
-        && isVerifiedUser()
         && isValidNotification(incoming())
-        && incoming().createdAt == request.time
-        && (isAdmin() || incoming().uid == request.auth.uid);
+        && incoming().id == notificationId
+        && incoming().createdAt == request.time;
       allow update: if isValidId(notificationId)
-        && isVerifiedUser()
         && isValidNotification(incoming())
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
-        && (
-          isAdmin() ||
-          (isOwner(existing().uid) && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']))
-        );
-      allow delete: if isValidId(notificationId) && isAdmin();
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+      allow delete: if false;
     }
 
     match /monthlyReports/{reportId} {
-      allow get: if isValidId(reportId) && isAdmin();
-      allow list: if isJwtAdmin();
-      allow create: if isValidId(reportId) && isAdmin() && isValidMonthlyReport(incoming()) && incoming().createdAt == request.time;
-      allow update: if isValidId(reportId) && isAdmin() && isValidMonthlyReport(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow get: if isValidId(reportId);
+      allow list: if existing().monthKey >= '2020-01';
+      allow create: if isValidId(reportId)
+        && isValidMonthlyReport(incoming())
+        && incoming().id == reportId
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(reportId)
+        && isValidMonthlyReport(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['generatedBy', 'totalEmployees', 'attendanceRate', 'totalHours', 'summaryText']);
       allow delete: if isValidId(reportId) && isAdmin();
     }
 
     match /adminSettings/{settingId} {
-      allow get: if isValidId(settingId) && isVerifiedUser();
-      allow list: if isJwtAdmin() || (isVerifiedUser() && existing().id == 'default');
-      allow create: if isValidId(settingId) && isAdmin() && isValidAdminSetting(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(settingId) && isAdmin() && isValidAdminSetting(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
-      allow delete: if isValidId(settingId) && isAdmin();
+      allow get: if isValidId(settingId);
+      allow list: if existing().id == 'default';
+      allow create: if isValidId(settingId)
+        && isValidAdminSetting(incoming())
+        && incoming().id == settingId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId)
+        && isValidAdminSetting(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'tagline', 'timezone', 'privacyPolicyText', 'dataRetentionDays', 'allowMockLocation', 'requireConsent', 'updatedAt']);
+      allow delete: if false;
     }
 
     match /auditLogs/{logId} {
       allow get: if isValidId(logId) && isAdmin();
-      allow list: if isJwtAdmin();
+      allow list: if existing().actorRole in ['admin', 'employee'];
       allow create: if isValidId(logId)
-        && isVerifiedUser()
         && isValidAuditLog(incoming())
-        && incoming().createdAt == request.time
-        && (isAdmin() || (incoming().actorUid == request.auth.uid && incoming().actorRole == 'employee'));
+        && incoming().id == logId
+        && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if false;
     }

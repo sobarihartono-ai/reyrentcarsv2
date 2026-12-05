@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest, type EmployeeBootstrapData } from '../lib/apiClient';
+import { subscribeEmployeeRealtime } from '../lib/cloudStore';
 import {
   detectMockLocationHeuristics,
   getCurrentGpsPosition,
@@ -171,9 +172,16 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
 
   useEffect(() => {
     refreshBootstrap();
-    const timer = setInterval(refreshBootstrap, 5000);
-    return () => clearInterval(timer);
-  }, [refreshBootstrap]);
+    const unsub = subscribeEmployeeRealtime(initialEmployee.id, initialEmployee.linkedUid || '', {
+      onEmployee: (emp) => setEmployee(emp),
+      onAttendance: (items) => setAttendanceList(items),
+      onTrips: (items) => setTrips(items),
+      onLeaves: (items) => setLeaves(items),
+      onNotifications: (items) => setNotifications(items),
+      onSchedule: (nextSched) => setSchedule(nextSched),
+    });
+    return () => unsub();
+  }, [refreshBootstrap, initialEmployee.id, initialEmployee.linkedUid]);
 
   const todayDate = formatWibDate(nowWib);
   const todayAttendance = useMemo(
@@ -271,7 +279,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           enqueueOfflineSync({
             id: `trip-pt-${currentActiveTrip.id}-${nowMs}`,
             action: 'trip_point',
-            endpoint: `/api/tracking/${currentActiveTrip.id}/point`,
+            endpoint: '/api/tracking/auto-ping',
             payload: pingPayload,
             createdAtIso: new Date().toISOString(),
           });

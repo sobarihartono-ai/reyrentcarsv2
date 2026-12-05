@@ -26,6 +26,26 @@ console.error = (...args: unknown[]) => {
   }
 };
 
+if ('serviceWorker' in navigator) {
+  if (import.meta.env.DEV) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+  } else {
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      try {
+        if (!sessionStorage.getItem('rrc_sw_reloaded_v2')) {
+          sessionStorage.setItem('rrc_sw_reloaded_v2', '1');
+          window.location.reload();
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
+    });
+  }
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
