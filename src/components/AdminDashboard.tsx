@@ -20,6 +20,7 @@ import {
   Navigation,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   Route,
   Search,
@@ -124,6 +125,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const [detailEmployee, setDetailEmployee] = useState<Employee | null>(null);
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
+  const [syncingData, setSyncingData] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Employee CRUD Modal
@@ -185,6 +187,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   }, [onScheduleChange, onSettingsChange]);
 
+  const handleManualSync = useCallback(async () => {
+    setSyncingData(true);
+    try {
+      await syncServerTime();
+      await refreshBootstrap();
+    } finally {
+      setSyncingData(false);
+    }
+  }, [refreshBootstrap]);
+
   useEffect(() => {
     refreshBootstrap();
     const unsub = subscribeAdminRealtime({
@@ -199,7 +211,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       onSchedule: (s) => onScheduleChange?.(s),
       onSettings: (s) => onSettingsChange?.(s),
     });
-    return () => unsub();
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        syncServerTime();
+        refreshBootstrap();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
   }, [refreshBootstrap, onScheduleChange, onSettingsChange]);
 
   const todayWib = formatWibDate(nowWib);
@@ -819,6 +845,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleManualSync}
+              disabled={syncingData}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-[#141418] px-3 py-2 text-xs font-semibold text-zinc-200 hover:border-[#D4AF37]/50 hover:text-[#F6E08B] disabled:opacity-50 cursor-pointer"
+              title="Sinkronkan Data Terbaru"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingData ? 'animate-spin text-[#D4AF37]' : ''}`} />
+              <span className="hidden sm:inline">{syncingData ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('notifications')}

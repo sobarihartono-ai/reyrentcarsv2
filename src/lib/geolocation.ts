@@ -46,7 +46,7 @@ export function detectMockLocationHeuristics(
     const distKm = haversineDistanceKm(lastGpsFix.lat, lastGpsFix.lng, lat, lng);
     const hours = (now - lastGpsFix.ts) / 3600000;
     const calcKmh = hours > 0 ? distKm / hours : 0;
-    if (distKm > 10 && calcKmh > 250) {
+    if (distKm > 25 && calcKmh > 350) {
       reasons.push(`Perpindahan koordinat tidak wajar (${Math.round(calcKmh)} km/jam)`);
     }
   }

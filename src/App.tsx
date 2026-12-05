@@ -208,7 +208,7 @@ export default function App() {
   if (session.role === 'admin') {
     if (previewEmployee) {
       const previewProfile: UserProfile = {
-        uid: previewEmployee.linkedUid || session.uid,
+        uid: previewEmployee.linkedUid || `USR-${previewEmployee.id}`,
         email: previewEmployee.email || `${previewEmployee.username}@reyrentcar.local`,
         displayName: previewEmployee.fullName,
         role: 'employee',

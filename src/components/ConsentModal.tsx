@@ -17,12 +17,16 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
 }) => {
   const [locationChecked, setLocationChecked] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleConfirm = async () => {
     if (!locationChecked) return;
     setSaving(true);
+    setErrorMsg(null);
     try {
       await onAccept();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan persetujuan lokasi. Coba lagi.');
     } finally {
       setSaving(false);
     }
@@ -66,6 +70,12 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({
             </div>
           </label>
         </div>
+
+        {errorMsg && (
+          <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-200">
+            {errorMsg}
+          </div>
+        )}
 
         <div className="flex gap-3">
           <button

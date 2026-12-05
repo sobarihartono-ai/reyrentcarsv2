@@ -182,7 +182,21 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       onNotifications: (items) => setNotifications(items),
       onSchedule: (nextSched) => setSchedule(nextSched),
     });
-    return () => unsub();
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        syncServerTime();
+        refreshBootstrap();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
   }, [refreshBootstrap, initialEmployee.id, initialEmployee.linkedUid, uid]);
 
   const todayDate = formatWibDate(nowWib);
