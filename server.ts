@@ -1890,6 +1890,38 @@ async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(__dirname, 'dist', 'index.html'));
 
   if (!isProduction) {
+    // In dev mode (ais-dev-*), any browser/Android phone with a leftover VitePWA service worker
+    // would otherwise receive text/html for /sw.js and stay stuck on stale localStorage code forever.
+    const selfDestructSw = `
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+      await self.registration.unregister();
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of clients) {
+        client.navigate(client.url);
+      }
+    } catch (_) {}
+  })());
+});
+`.trim();
+
+    app.get(['/sw.js', '/dev-sw.js', '/registerSW.js'], (req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Service-Worker-Allowed', '/');
+      if (req.path === '/registerSW.js') {
+        res.send('');
+        return;
+      }
+      res.send(selfDestructSw);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -1903,8 +1935,13 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.join(__dirname, 'dist');
+    app.get('/sw.js', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.sendFile(path.join(distDir, 'sw.js'));
+    });
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

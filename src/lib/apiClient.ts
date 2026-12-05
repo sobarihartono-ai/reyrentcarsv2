@@ -74,6 +74,19 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
       }
       throw new ApiError(err.status, err.message);
     }
+    if (err instanceof Error) {
+      try {
+        const parsed = JSON.parse(err.message) as { error?: string; operationType?: string; path?: string };
+        if (parsed?.error) {
+          throw new ApiError(
+            500,
+            `Gagal menyinkronkan ke cloud (${parsed.operationType || 'data'}): ${parsed.error}`
+          );
+        }
+      } catch (inner) {
+        if (inner instanceof ApiError) throw inner;
+      }
+    }
     throw err;
   }
 }

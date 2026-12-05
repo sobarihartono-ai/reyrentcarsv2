@@ -1026,8 +1026,8 @@ export async function handleCloudApi<T>(pathWithQuery: string, options: RequestI
     const gpsInput = body.gps && typeof body.gps === 'object' ? (body.gps as Record<string, unknown>) : body;
     const lat = Number(gpsInput.lat);
     const lng = Number(gpsInput.lng);
-    const accuracy = typeof gpsInput.accuracy === 'number' ? Math.round(gpsInput.accuracy) : 0;
-    const speed = typeof gpsInput.speed === 'number' ? Math.round(gpsInput.speed) : 0;
+    const accuracy = typeof gpsInput.accuracy === 'number' && Number.isFinite(gpsInput.accuracy) ? Math.round(gpsInput.accuracy) : 0;
+    const speed = typeof gpsInput.speed === 'number' && Number.isFinite(gpsInput.speed) ? Math.round(gpsInput.speed) : 0;
     const address = typeof gpsInput.address === 'string' ? gpsInput.address.slice(0, 290) : '';
     const mockSuspected = Boolean(gpsInput.mockSuspected);
     const mockReason = typeof gpsInput.mockReason === 'string' ? gpsInput.mockReason.slice(0, 190) : '';
@@ -1230,7 +1230,7 @@ export async function handleCloudApi<T>(pathWithQuery: string, options: RequestI
     const gpsInput = body.gps && typeof body.gps === 'object' ? (body.gps as Record<string, unknown>) : body;
     const lat = Number(gpsInput.lat);
     const lng = Number(gpsInput.lng);
-    const accuracy = typeof gpsInput.accuracy === 'number' ? Math.round(gpsInput.accuracy) : 0;
+    const accuracy = typeof gpsInput.accuracy === 'number' && Number.isFinite(gpsInput.accuracy) ? Math.round(gpsInput.accuracy) : 0;
     const address = typeof gpsInput.address === 'string' ? gpsInput.address.slice(0, 290) : '';
     const mockSuspected = Boolean(gpsInput.mockSuspected);
     const mockReason = typeof gpsInput.mockReason === 'string' ? gpsInput.mockReason.slice(0, 190) : '';
@@ -1383,8 +1383,8 @@ export async function handleCloudApi<T>(pathWithQuery: string, options: RequestI
 
     const lat = Number(body.lat);
     const lng = Number(body.lng);
-    const accuracy = typeof body.accuracy === 'number' ? Math.round(body.accuracy) : 0;
-    const speed = typeof body.speed === 'number' ? Math.round(body.speed) : 0;
+    const accuracy = typeof body.accuracy === 'number' && Number.isFinite(body.accuracy) ? Math.round(body.accuracy) : 0;
+    const speed = typeof body.speed === 'number' && Number.isFinite(body.speed) ? Math.round(body.speed) : 0;
     const address = typeof body.address === 'string' ? body.address.slice(0, 290) : '';
     const mockSuspected = Boolean(body.mockSuspected);
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {

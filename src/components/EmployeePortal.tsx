@@ -83,6 +83,7 @@ const DEFAULT_SCHEDULE: WorkSchedule = {
 };
 
 export const EmployeePortal: React.FC<EmployeePortalProps> = ({
+  uid,
   employee: initialEmployee,
   schedule: initialSchedule = DEFAULT_SCHEDULE,
   onLogout,
@@ -172,7 +173,8 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
 
   useEffect(() => {
     refreshBootstrap();
-    const unsub = subscribeEmployeeRealtime(initialEmployee.id, initialEmployee.linkedUid || '', {
+    const resolvedUid = uid || initialEmployee.linkedUid || '';
+    const unsub = subscribeEmployeeRealtime(initialEmployee.id, resolvedUid, {
       onEmployee: (emp) => setEmployee(emp),
       onAttendance: (items) => setAttendanceList(items),
       onTrips: (items) => setTrips(items),
@@ -181,7 +183,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       onSchedule: (nextSched) => setSchedule(nextSched),
     });
     return () => unsub();
-  }, [refreshBootstrap, initialEmployee.id, initialEmployee.linkedUid]);
+  }, [refreshBootstrap, initialEmployee.id, initialEmployee.linkedUid, uid]);
 
   const todayDate = formatWibDate(nowWib);
   const todayAttendance = useMemo(
